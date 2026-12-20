@@ -74,7 +74,13 @@
       "last 1 firefox version",
       "last 1 safari version"
     ]
+    
   },
+  "jest": {
+  "moduleNameMapper": {
+    "^axios$": "<rootDir>/node_modules/axios/dist/node/axios.cjs"
+  }
+},
   "devDependencies": {
     "@types/axios": "^0.9.36",
     "@types/simple-datatables": "^3.2.3"
