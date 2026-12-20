@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import { Category, Supplier } from "../../helpers/declarations";
-import { BarcodeScanner } from "@thewirv/react-barcode-scanner";
 import { AllCategorys } from "../../Services/CategoryService";
 import { AllSuppliers } from "../../Services/SupplierService";
 interface ModalProps {

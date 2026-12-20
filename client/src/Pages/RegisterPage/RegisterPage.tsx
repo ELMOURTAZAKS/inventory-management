@@ -41,7 +41,7 @@ const RegisterPage = () => {
 
   useEffect(() => {
     clearAuthError();
-  }, []);
+  }, [clearAuthError]);
 
   const handleRegister = async (form: RegisterFormInputs) => {
     await RegisterUser(form.email, form.username, form.password, form.role);

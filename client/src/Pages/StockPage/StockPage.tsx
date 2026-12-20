@@ -4,8 +4,6 @@ import { Article } from "../../helpers/declarations";
 import AddArticleModal, {
   AddArticleDto,
 } from "../../Components/AddArticleModal/AddArticleModal";
-import SuccessDialog from "../../Components/SuccessDialog/SuccessDialog";
-import ErrorDialog from "../../Components/ErrorDialog/ErrorDialog";
 import TableSkeleton from "../../Components/TableSkeleton/TableSkeleton";
 import { AllArticles, CreateArticle } from "../../Services/ArticleService";
 import { showErrorModal, showSuccessModal } from "../../helpers/handlers";

@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from "react";
 import SupplierTable from "../../Components/SupplierTable/SupplierTable";
 import { Supplier } from "../../helpers/declarations";
-import SuccessDialog from "../../Components/SuccessDialog/SuccessDialog";
-import ErrorDialog from "../../Components/ErrorDialog/ErrorDialog";
 import AddSupplierModal, {
   AddSupplierDto,
 } from "../../Components/AddSupplierModal/AddSupplierModal";

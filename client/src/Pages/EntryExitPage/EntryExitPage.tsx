@@ -2,8 +2,6 @@ import React, { useEffect, useState } from "react";
 import FluxTable from "../../Components/FluxTable/FluxTable";
 import { StockEntry, IOStock, StockExit } from "../../helpers/declarations";
 
-import SuccessDialog from "../../Components/SuccessDialog/SuccessDialog";
-import ErrorDialog from "../../Components/ErrorDialog/ErrorDialog";
 import AddStockEntryModal, {
   AddStockEntryDto,
 } from "../../Components/AddStockEntryModal/AddStockEntryModal";

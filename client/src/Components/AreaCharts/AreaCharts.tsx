@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import ApexCharts from "react-apexcharts";
-import axios from "axios";
 import {
   GetEntryProgress,
   GetExitProgress,

@@ -1,4 +1,4 @@
-import React, { createContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Login, Register } from "../Services/AuthService";
 import { showSuccessModal } from "../helpers/handlers";
@@ -109,7 +109,7 @@ export const UserProvider = ({ children }: Props) => {
     navigate("/login");
   };
 
-  const clearAuthError = () => setAuthError(null);
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   return (
     <AuthContext.Provider

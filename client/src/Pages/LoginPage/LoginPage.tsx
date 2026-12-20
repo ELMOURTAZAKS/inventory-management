@@ -27,7 +27,7 @@ const LoginPage = () => {
 
   useEffect(() => {
     clearAuthError();
-  }, []);
+  }, [clearAuthError]);
 
   const handleLogin = async (form: LoginFormInputs) => {
     await login(form.username, form.password);

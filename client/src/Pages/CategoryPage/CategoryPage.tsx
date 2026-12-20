@@ -5,8 +5,6 @@ import { Category } from "../../helpers/declarations";
 import AddCategoryModal, {
   AddCategoryDto,
 } from "../../Components/AddCategoryModal/AddCategoryModal";
-import SuccessDialog from "../../Components/SuccessDialog/SuccessDialog";
-import ErrorDialog from "../../Components/ErrorDialog/ErrorDialog";
 import TableSkeleton from "../../Components/TableSkeleton/TableSkeleton";
 import { AllCategorys, CreateCategory } from "../../Services/CategoryService";
 import { showErrorModal, showSuccessModal } from "../../helpers/handlers";
