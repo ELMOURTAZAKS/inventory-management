@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { IOStock } from "../../helpers/declarations";
-const apiBase = "http://localhost:8083";
+import { API_BASE_URL as apiBase } from "../../config/api";
 interface Props {
   isOpen: boolean;
   onClose: () => void;

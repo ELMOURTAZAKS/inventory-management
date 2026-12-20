@@ -3,7 +3,7 @@ import { AddStockEntryDto } from "../Components/AddStockEntryModal/AddStockEntry
 import { AddStockExitDto } from "../Components/AddStockExitModal/AddStockExitModal";
 import { IOStock, StockEntry, StockExit } from "../helpers/declarations";
 import { IOMapper } from "../helpers/formatters";
-const apiBase = "http://localhost:8083";
+import { API_BASE_URL as apiBase } from "../config/api";
 
 export const GetAllIOStock = async (): Promise<IOStock[]> => {
   try {

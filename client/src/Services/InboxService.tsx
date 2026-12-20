@@ -1,7 +1,6 @@
 import { Message } from "../helpers/declarations";
 import axios from "axios";
-
-const apiBase = "http://localhost:8083";
+import { API_BASE_URL as apiBase } from "../config/api";
 
 export const GetAllMessages = async (): Promise<Message[]> => {
   try {

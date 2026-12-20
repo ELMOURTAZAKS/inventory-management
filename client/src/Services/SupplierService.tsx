@@ -1,8 +1,7 @@
 import { AddSupplierDto } from "../Components/AddSupplierModal/AddSupplierModal";
 import { Supplier } from "../helpers/declarations";
 import axios from "axios";
-
-const apiBase = "http://localhost:8083";
+import { API_BASE_URL as apiBase } from "../config/api";
 
 export const AllSuppliers = async (): Promise<Supplier[]> => {
   try {
