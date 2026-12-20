@@ -35,6 +35,31 @@ jobs:
       - name: Build and test backend
         run: ./mvnw -B -ntp clean verify
 
+      - name: Test results summary
+        if: always()
+        run: |
+          echo "## Backend test results" >> "$GITHUB_STEP_SUMMARY"
+
+          if compgen -G "api/target/surefire-reports/*.txt" > /dev/null; then
+            grep -h "Tests run" api/target/surefire-reports/*.txt >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No test reports were generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: api/target/surefire-reports/
+
+      - name: Upload JaCoCo coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-report
+          path: api/target/site/jacoco/
+
   frontend-ci:
     name: Frontend - React
     runs-on: ubuntu-latest
@@ -58,10 +83,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run frontend tests
-        run: npm test -- --watchAll=false --passWithNoTests
+      - name: Run frontend tests with coverage
+        run: npm test -- --watchAll=false --coverage
         env:
           CI: true
+
+      - name: Upload frontend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage-report
+          path: client/coverage/
 
       - name: Build frontend
         run: npm run build
