@@ -177,8 +177,8 @@ jobs:
 
           {
             echo "## Terraform deployment test"
-            echo "- Deployed images: `${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ needs.build-and-push.outputs.image_tag }}`"
-            echo "- Deployed frontend: `${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ needs.build-and-push.outputs.image_tag }}`"
+            echo "- API image: ${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ needs.build-and-push.outputs.image_tag }}"
+            echo "- Frontend image: ${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ needs.build-and-push.outputs.image_tag }}"
             echo "- Frontend returned HTTP 200."
             echo "- API route returned HTTP 405 for GET on its POST-only login endpoint, confirming the API was reachable through Nginx."
             echo "- This was a temporary deployment on the GitHub-hosted runner, not a persistent public server."
