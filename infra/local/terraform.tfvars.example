@@ -1,0 +1,13 @@
+# Copy this file to terraform.tfvars and replace the example values.
+# Use the exact SHA tag shown in the successful CD workflow summary.
+
+dockerhub_username = "your-dockerhub-username"
+image_tag          = "sha-0123456789abcdef0123456789abcdef01234567"
+
+# Disposable local test credentials only. Do not reuse production credentials.
+postgres_db       = "Inventory"
+postgres_user     = "inventory"
+postgres_password = "change-this-to-a-long-random-local-password"
+
+# Use 3002 so this can run beside docker-compose.yml on port 3000.
+app_port = 3002
