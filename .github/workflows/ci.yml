@@ -40,8 +40,8 @@ jobs:
         run: |
           echo "## Backend test results" >> "$GITHUB_STEP_SUMMARY"
 
-          if compgen -G "api/target/surefire-reports/*.txt" > /dev/null; then
-            grep -h "Tests run" api/target/surefire-reports/*.txt >> "$GITHUB_STEP_SUMMARY"
+          if compgen -G "target/surefire-reports/*.txt" > /dev/null; then
+            grep -h "Tests run" target/surefire-reports/*.txt >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No test reports were generated." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -81,7 +81,7 @@ jobs:
           cache-dependency-path: client/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: TypeScript check
         run: npm run typecheck
