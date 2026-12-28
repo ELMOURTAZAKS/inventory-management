@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "SHA image tag tested on staging (e.g. sha-<40-char-commit>)"
+        description: "Immutable SHA image tag to validate (e.g. sha-<40-char-commit>)"
         required: true
         type: string
 
@@ -19,7 +19,11 @@ permissions:
 
 jobs:
   build-and-push:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     name: Build and Push Docker Images
     runs-on: ubuntu-latest
     outputs:
@@ -34,9 +38,11 @@ jobs:
 
       - name: Generate SHA image tag
         id: tag
+        env:
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          IMAGE_TAG="sha-${{ github.event.workflow_run.head_sha }}"
-          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+          IMAGE_TAG="sha-${COMMIT_SHA}"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -68,34 +74,124 @@ jobs:
             ${{ vars.DOCKERHUB_USERNAME }}/inventory-client:staging
 
       - name: Publish image summary
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
         run: |
           {
             echo "## Docker Images Published"
-            echo "- \`${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ steps.tag.outputs.image_tag }}\`"
-            echo "- \`${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ steps.tag.outputs.image_tag }}\`"
+            echo "- \`${DOCKERHUB_USERNAME}/inventory-api:${IMAGE_TAG}\`"
+            echo "- \`${DOCKERHUB_USERNAME}/inventory-client:${IMAGE_TAG}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-staging:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     needs: build-and-push
-    name: Deploy to Staging
+    name: Terraform Deploy Test (Temporary)
     runs-on: ubuntu-latest
     environment: staging
 
     steps:
-      - name: Skip server deployment (no VPS configured)
+      - name: Checkout the exact commit whose images were published
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Check Docker Engine
+        run: docker info
+
+      - name: Log in to Docker Hub for image pulls
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+
+      - name: Check Terraform formatting
+        run: terraform -chdir=infra/local fmt -check
+
+      - name: Initialize Terraform
+        run: terraform -chdir=infra/local init -input=false
+
+      - name: Validate Terraform configuration
+        run: terraform -chdir=infra/local validate
+
+      - name: Deploy the SHA-tagged images with Terraform
+        env:
+          TF_VAR_dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}
+          TF_VAR_image_tag: ${{ needs.build-and-push.outputs.image_tag }}
+          # Disposable test-only credential. Never reuse this for real data.
+          TF_VAR_postgres_password: "ci-only-not-for-production-12345"
+        run: terraform -chdir=infra/local apply -auto-approve -input=false
+
+      - name: Smoke-test frontend and API through Nginx
+        shell: bash
         run: |
-          echo "Staging server deployment skipped: no deployment server is configured."
-          echo "Published images ready for deployment: ${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ needs.build-and-push.outputs.image_tag }} and ${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ needs.build-and-push.outputs.image_tag }}"
+          set -euo pipefail
+
+          APP_URL="http://127.0.0.1:3002"
+          FRONTEND_OK=0
+
+          for attempt in {1..40}; do
+            HTTP_CODE="$(curl --silent --output /dev/null --write-out "%{http_code}" "${APP_URL}/" || true)"
+            if [[ "${HTTP_CODE}" == "200" ]]; then
+              FRONTEND_OK=1
+              break
+            fi
+            sleep 3
+          done
+
+          if [[ "${FRONTEND_OK}" != "1" ]]; then
+            echo "Frontend did not return HTTP 200."
+            docker logs inventory-terraform-client || true
+            docker logs inventory-terraform-api || true
+            exit 1
+          fi
+
+          API_OK=0
+          for attempt in {1..40}; do
+            API_CODE="$(curl --silent --output /tmp/inventory-api-smoke.txt --write-out "%{http_code}" --request GET "${APP_URL}/Api/Auth/Login" || true)"
+            # Login is POST-only, so HTTP 405 proves the request reached Spring MVC.
+            if [[ "${API_CODE}" == "405" ]]; then
+              API_OK=1
+              break
+            fi
+            sleep 3
+          done
+
+          if [[ "${API_OK}" != "1" ]]; then
+            echo "API did not return the expected HTTP 405 response."
+            cat /tmp/inventory-api-smoke.txt || true
+            docker logs inventory-terraform-api || true
+            exit 1
+          fi
+
           {
-            echo "## Staging Deployment"
-            echo "Server deployment was skipped because no deployment server is configured."
-            echo "Images are published on Docker Hub with tag \`${{ needs.build-and-push.outputs.image_tag }}\`."
+            echo "## Terraform deployment test"
+            echo "- Deployed images: `${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ needs.build-and-push.outputs.image_tag }}`"
+            echo "- Deployed frontend: `${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ needs.build-and-push.outputs.image_tag }}`"
+            echo "- Frontend returned HTTP 200."
+            echo "- API route returned HTTP 405 for GET on its POST-only login endpoint, confirming the API was reachable through Nginx."
+            echo "- This was a temporary deployment on the GitHub-hosted runner, not a persistent public server."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Destroy temporary Terraform deployment
+        if: always()
+        run: terraform -chdir=infra/local destroy -auto-approve -input=false
+        continue-on-error: true
 
   deploy-production:
     if: github.event_name == 'workflow_dispatch'
-    name: Promote to Production
+    name: Validate Production Release (No Hosted Server)
     runs-on: ubuntu-latest
     environment: production
 
@@ -124,12 +220,11 @@ jobs:
           fi
           echo "Verified CI success (run ID: $STATUS) for commit $COMMIT_SHA."
 
-      - name: Skip server deployment (no VPS configured)
+      - name: Explain production hosting limitation
         run: |
-          echo "Production server deployment skipped: no deployment server is configured."
-          echo "Validated release tag: ${{ inputs.image_tag }}"
           {
-            echo "## Production Promotion"
-            echo "Server deployment was skipped because no deployment server is configured."
-            echo "Validated SHA tag: \`${{ inputs.image_tag }}\`."
+            echo "## Production Release Validation"
+            echo "The requested SHA tag passed format validation and its CI run was verified."
+            echo "No permanent production server is configured, so this job does not claim to deploy a public production application."
+            echo "The automatic Terraform deployment test runs on a temporary GitHub-hosted runner."
           } >> "$GITHUB_STEP_SUMMARY"
