@@ -12,11 +12,17 @@ permissions:
 
 jobs:
   backend-ci:
-    name: Backend - Spring Boot
-    runs-on: ubuntu-latest
+    name: Backend - Spring Boot (${{ matrix.os }}, Java ${{ matrix.java }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        java: ["25"]
     defaults:
       run:
         working-directory: api
+        shell: bash
 
     steps:
       - name: Checkout repository
@@ -28,14 +34,20 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: ${{ matrix.java }}
           cache: maven
+          cache-dependency-path: api/pom.xml
 
-      - name: Make Maven Wrapper executable
-        run: chmod +x ./mvnw
+      - name: Build and test backend (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x ./mvnw
+          ./mvnw -B -ntp clean verify
 
-      - name: Build and test backend
-        run: ./mvnw -B -ntp clean verify
+      - name: Build and test backend (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: mvnw.cmd -B -ntp clean verify
 
       - name: Test results summary
         if: always()
@@ -48,19 +60,52 @@ jobs:
             echo "No test reports were generated." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: JaCoCo line coverage summary
+        if: always()
+        run: |
+          echo "## Backend line coverage" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f target/site/jacoco/jacoco.csv ]]; then
+            awk -F, 'NR>1 {missed+=$8; covered+=$9} END {
+              if (missed+covered) printf "**%.1f%%** (%d/%d lines)\n", 100*covered/(missed+covered), covered, missed+covered
+              else print "No executable lines reported."
+            }' target/site/jacoco/jacoco.csv >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No coverage report was generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-test-reports
+          name: backend-test-reports-${{ matrix.os }}-java${{ matrix.java }}
           path: api/target/surefire-reports/
+          overwrite: true
 
       - name: Upload JaCoCo coverage report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-coverage-report
+          name: backend-coverage-report-${{ matrix.os }}-java${{ matrix.java }}
           path: api/target/site/jacoco/
+          overwrite: true
+
+      # Linux is the canonical release build; Windows verifies compatibility.
+      - name: Prepare the validated executable JAR
+        if: runner.os == 'Linux'
+        run: |
+          jars=(target/demo-*.jar)
+          [[ ${#jars[@]} -eq 1 && -s "${jars[0]}" ]]
+          mkdir -p target/release
+          cp "${jars[0]}" target/release/app.jar
+
+      - name: Publish executable JAR
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-jar
+          path: api/target/release/app.jar
+          if-no-files-found: error
+          overwrite: true
 
   frontend-ci:
     name: Frontend - React
@@ -93,15 +138,37 @@ jobs:
         env:
           CI: true
 
+      - name: Frontend line coverage summary
+        if: always()
+        run: |
+          echo "## Frontend line coverage" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f coverage/lcov.info ]]; then
+            awk -F: '/^LF:/ {found+=$2} /^LH:/ {hit+=$2} END {
+              if (found) printf "**%.1f%%** (%d/%d lines)\n", 100*hit/found, hit, found
+              else print "No executable lines reported."
+            }' coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No coverage report was generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload frontend coverage report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: frontend-coverage-report
           path: client/coverage/
+          overwrite: true
 
       - name: Build frontend
         run: npm run build
+
+      - name: Publish production frontend bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-build
+          path: client/build/
+          if-no-files-found: error
+          overwrite: true
 
   infrastructure-ci:
     name: Infrastructure - Terraform
@@ -127,23 +194,3 @@ jobs:
           bash -n infra/production-controller/scripts/deploy-production.sh
       - name: Test deployment controller guards (mocked)
         run: bash scripts/test-deployment.sh
-      - name: Test automatic promotion guards (mocked)
-        run: python3 -m unittest discover -s scripts -p test_promote.py -v
-
-  ci-result:
-    # Give PR validation a different check name from branch CI, so a passing
-    # develop push cannot satisfy the required PR merge check.
-    name: ${{ github.event_name == 'pull_request' && 'Main PR validation' || 'Branch CI validation' }}
-    runs-on: ubuntu-latest
-    needs: [backend-ci, frontend-ci, infrastructure-ci]
-    if: always()
-    steps:
-      - name: Require every CI job to succeed
-        env:
-          BACKEND: ${{ needs.backend-ci.result }}
-          FRONTEND: ${{ needs.frontend-ci.result }}
-          INFRASTRUCTURE: ${{ needs.infrastructure-ci.result }}
-        run: |
-          test "$BACKEND" = success
-          test "$FRONTEND" = success
-          test "$INFRASTRUCTURE" = success

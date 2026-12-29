@@ -1,0 +1,10 @@
+# CI has already built and tested app.jar. Do not rebuild from source here.
+FROM eclipse-temurin:25-jre
+WORKDIR /app
+
+RUN useradd --create-home appuser
+COPY app.jar app.jar
+USER appuser
+
+EXPOSE 8083
+ENTRYPOINT ["java", "-jar", "app.jar"]
