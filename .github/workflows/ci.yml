@@ -127,3 +127,23 @@ jobs:
           bash -n infra/production-controller/scripts/deploy-production.sh
       - name: Test deployment controller guards (mocked)
         run: bash scripts/test-deployment.sh
+      - name: Test automatic promotion guards (mocked)
+        run: python3 -m unittest discover -s scripts -p test_promote.py -v
+
+  ci-result:
+    # Give PR validation a different check name from branch CI, so a passing
+    # develop push cannot satisfy the required PR merge check.
+    name: ${{ github.event_name == 'pull_request' && 'Main PR validation' || 'Branch CI validation' }}
+    runs-on: ubuntu-latest
+    needs: [backend-ci, frontend-ci, infrastructure-ci]
+    if: always()
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          BACKEND: ${{ needs.backend-ci.result }}
+          FRONTEND: ${{ needs.frontend-ci.result }}
+          INFRASTRUCTURE: ${{ needs.infrastructure-ci.result }}
+        run: |
+          test "$BACKEND" = success
+          test "$FRONTEND" = success
+          test "$INFRASTRUCTURE" = success

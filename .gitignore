@@ -6,3 +6,7 @@
 # OS / Editor
 .DS_Store
 .vscode/
+
+# Python promotion tests
+__pycache__/
+*.pyc

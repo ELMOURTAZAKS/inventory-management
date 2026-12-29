@@ -1,23 +1,24 @@
-# Inventory CI/CD — main-first delivery
+# Inventory CI/CD — develop-first delivery
 
 ## Implementation plan and architecture
 
-1. Developers branch from `main`, push small changes, and open PRs into `main`.
-2. `Inventory Manager CI` runs Java, frontend and Terraform checks on branch pushes and PRs into `main`. Protect `main` with required CI checks + PR review.
+1. Developers push to `develop` (or merge feature branches into it). `Inventory Manager CI` validates the branch.
+2. When enabled, `Inventory Promote` creates or reuses a `develop → main` PR and waits for its own successful `Main PR validation` check. It then merges the exact tested head through GitHub's normal protected PR API. See [automatic promotion setup and testing](../automatic-promotion.md).
 3. A successful **push** CI run on `main` triggers `Inventory CD`. It checks out the tested commit, builds the Linux amd64 API and frontend images, pushes SHA tags to Docker Hub and records the actual registry digests.
 4. A GitHub-hosted runner uses Terraform to create an isolated staging Docker network, PostgreSQL volume and three containers; it tests frontend HTTP 200 and a non-mutating login rejection through Nginx. It destroys the temporary stack even if tests fail, and only publishes the tested release artifact after staging and cleanup pass.
 5. The public repository's `production` environment waits for reviewer approval. The approved job rejects a stale `main` candidate and dispatches the exact tested digests to a **separate private repository**. It reports that workflow's URL, not a false production-success status.
 6. The private controller's self-hosted runner executes trusted deployment code, retains its state and volume, applies a protected production plan, and repeats the smoke tests. No automatic production destroy.
 
 ```text
-feature/* -> PR into main -> CI -> merge -> CI on main -> build/push once
+feature/* -> develop -> CI -> automatic PR into main -> PR CI -> automatic merge
+  -> CI on main -> build/push once
   -> temporary Terraform staging -> smoke tests -> destroy + tested release
   -> approve production (public GitHub environment, hosted runner)
   -> dispatch private deployment workflow -> Fedora/VM self-hosted runner
   -> Terraform plan + apply exact digests -> smoke tests -> persistent app
 ```
 
-Branches and environments are independent. No permanent `develop` or `staging` branch is required. Local development continues using `docker compose up --build` and port 3000; the temporary staging and production stacks use port 3002 on their **different** hosts. Terraform defaults to a separate local demo prefix, `inventory-terraform`, for compatibility with existing manual deployments.
+Branches and environments are independent. `develop` is the integration branch; no permanent staging or production branch is required. Local development continues using `docker compose up --build` and port 3000; the temporary staging and production stacks use port 3002 on their **different** hosts. Terraform defaults to a separate local demo prefix, `inventory-terraform`, for compatibility with existing manual deployments.
 
 | Target | Runner | Resources | Terraform state |
 | --- | --- | --- | --- |
@@ -41,11 +42,11 @@ You already use these GitHub repository Actions settings (keep them):
 Use standard Linux GitHub-hosted runners; no cloud provider credentials are required. Keep the production repository variable **unset** until the private repo, token and approval are fully configured. Staging runs and publishes a tested artifact without it. Do not put a dispatch token in repository-wide secrets.
 
 - Commit/review this change in a PR to `main` (GitHub requires the `workflow_run` workflow on the default branch).
-- Configure branch protection for `main`: PRs required, use required checks `Backend - Spring Boot`, `Frontend - React`, `Infrastructure - Terraform`, and disable force pushes/deletion. Configure reviewers appropriately for your team. Avoid committing free-form secrets or state.
+- Configure branch protection for `main` using the [automatic promotion guide](../automatic-promotion.md): PRs required, the PR-only `Main PR validation` check required, no bypass, no force pushes/deletion. Automatic promotion uses zero required human approvals; leave it disabled if human code review is required. Avoid committing free-form secrets or state.
 - Settings > Environments: create `staging` without required reviewers; create `production` with required reviewers and restrict deployment branches to `main`. If you are the only reviewer, allow self-review for this coursework or add another reviewer. The public repo can support required reviewers on GitHub Free; **do not** assume the same gate is available in a private repo.
 - Merge, then inspect CI and CD under Actions. `inventory-tested-release` contains only Docker Hub namespace, SHA tag and API/client digests. If a new push occurs while a production approval waits, approve the latest successful staging run; stale candidates are rejected.
 
-The old `develop` branch can be left intact until any unmerged work is reviewed and moved into `main`. Do not delete working branches just to switch the strategy. There is no need to create a staging branch.
+Retain `develop` after merges, synchronize it with `main` during first-time setup, and resolve any divergence without discarding unmerged work. There is no need to create a staging branch.
 
 ## Step 2 — Set up private production controller
 
