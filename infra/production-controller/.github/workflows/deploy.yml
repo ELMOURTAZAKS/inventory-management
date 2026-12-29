@@ -1,0 +1,57 @@
+# Copy into the PRIVATE production-controller repository, never the public
+# application repository's active .github/workflows directory.
+name: Deploy approved inventory release
+run-name: Production ${{ inputs.image_tag }} (source CD ${{ inputs.source_run_id }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Source commit tag
+        required: true
+        type: string
+      api_image_digest:
+        description: Tested API registry digest
+        required: true
+        type: string
+      client_image_digest:
+        description: Tested frontend registry digest
+        required: true
+        type: string
+      dockerhub_username:
+        description: Docker Hub namespace of the tested images
+        required: true
+        type: string
+      source_run_id:
+        description: Public CD run ID for traceability
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inventory-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # No pull_request, push or arbitrary public checkout on this runner.
+    if: github.event.repository.private && github.ref == 'refs/heads/main'
+    name: Apply approved release on production host
+    runs-on: [self-hosted, linux, x64, inventory-production]
+    timeout-minutes: 30
+    env:
+      EXPECTED_DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+      RELEASE_DOCKERHUB_USERNAME: ${{ inputs.dockerhub_username }}
+      RELEASE_IMAGE_TAG: ${{ inputs.image_tag }}
+      RELEASE_API_DIGEST: ${{ inputs.api_image_digest }}
+      RELEASE_CLIENT_DIGEST: ${{ inputs.client_image_digest }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+    steps:
+      - name: Checkout trusted private deployment code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Plan, apply and verify exact tested release
+        run: bash scripts/deploy-production.sh

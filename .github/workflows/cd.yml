@@ -4,27 +4,26 @@ on:
   workflow_run:
     workflows: ["Inventory Manager CI"]
     types: [completed]
-    branches: [develop]
-
-  workflow_dispatch:
-    inputs:
-      image_tag:
-        description: "SHA image tag tested on staging (e.g. sha-<40-char-commit>)"
-        required: true
-        type: string
+    branches: [main]
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   build-and-push:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
-    name: Build and Push Docker Images
+    # workflow_run can access secrets. Never build untrusted PR/fork code here.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    name: Build and publish images
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       image_tag: ${{ steps.tag.outputs.image_tag }}
-
+      api_digest: ${{ steps.api.outputs.digest }}
+      client_digest: ${{ steps.client.outputs.digest }}
     steps:
       - name: Checkout exact commit that passed CI
         uses: actions/checkout@v4
@@ -32,14 +31,13 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
-      - name: Generate SHA image tag
+      - name: Generate commit tag
         id: tag
-        run: |
-          IMAGE_TAG="sha-${{ github.event.workflow_run.head_sha }}"
-          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+        env:
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: echo "image_tag=sha-${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -47,89 +45,189 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push API image
+      - name: Build and publish API image
+        id: api
         uses: docker/build-push-action@v6
         with:
           context: ./api
           file: ./api/Dockerfile
+          platforms: linux/amd64
           push: true
-          tags: |
-            ${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ steps.tag.outputs.image_tag }}
-            ${{ vars.DOCKERHUB_USERNAME }}/inventory-api:staging
+          tags: ${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ steps.tag.outputs.image_tag }}
 
-      - name: Build and push Client image
+      - name: Build and publish frontend image
+        id: client
         uses: docker/build-push-action@v6
         with:
           context: ./client
           file: ./client/Dockerfile
+          platforms: linux/amd64
           push: true
-          tags: |
-            ${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ steps.tag.outputs.image_tag }}
-            ${{ vars.DOCKERHUB_USERNAME }}/inventory-client:staging
-
-      - name: Publish image summary
-        run: |
-          {
-            echo "## Docker Images Published"
-            echo "- \`${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ steps.tag.outputs.image_tag }}\`"
-            echo "- \`${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ steps.tag.outputs.image_tag }}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          tags: ${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ steps.tag.outputs.image_tag }}
 
   deploy-staging:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    name: Deploy and test temporary staging
     needs: build-and-push
-    name: Deploy to Staging
     runs-on: ubuntu-latest
     environment: staging
-
+    timeout-minutes: 25
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}
+      TF_VAR_image_tag: ${{ needs.build-and-push.outputs.image_tag }}
+      TF_VAR_api_image_digest: ${{ needs.build-and-push.outputs.api_digest }}
+      TF_VAR_client_image_digest: ${{ needs.build-and-push.outputs.client_digest }}
+      TF_VAR_stack_name: inventory-staging
+      TF_VAR_app_port: '3002'
+      TF_VAR_docker_registry_auth: 'true'
     steps:
-      - name: Skip server deployment (no VPS configured)
+      - name: Checkout the tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Configure disposable database password and Docker connection
+        shell: bash
         run: |
-          echo "Staging server deployment skipped: no deployment server is configured."
-          echo "Published images ready for deployment: ${{ vars.DOCKERHUB_USERNAME }}/inventory-api:${{ needs.build-and-push.outputs.image_tag }} and ${{ vars.DOCKERHUB_USERNAME }}/inventory-client:${{ needs.build-and-push.outputs.image_tag }}"
+          set -euo pipefail
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
           {
-            echo "## Staging Deployment"
-            echo "Server deployment was skipped because no deployment server is configured."
-            echo "Images are published on Docker Hub with tag \`${{ needs.build-and-push.outputs.image_tag }}\`."
+            echo "TF_VAR_postgres_password=$password"
+            echo "TF_VAR_docker_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
+            echo "TF_VAR_docker_config_file=${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+          } >> "$GITHUB_ENV"
+          docker info --format '{{.ServerVersion}}'
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: Initialize temporary state
+        run: terraform -chdir=infra/local init -input=false
+
+      - name: Validate configuration
+        run: terraform -chdir=infra/local validate
+
+      - name: Deploy by registry digest
+        id: apply
+        shell: bash
+        run: |
+          set -euo pipefail
+          for digest in "$TF_VAR_api_image_digest" "$TF_VAR_client_image_digest"; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Missing or invalid image digest.'; exit 1; }
+          done
+          terraform -chdir=infra/local apply -auto-approve -input=false
+
+      - name: Verify frontend and backend through Nginx
+        run: bash scripts/smoke-test.sh "http://127.0.0.1:$TF_VAR_app_port"
+
+      - name: Inspect failed staging containers
+        if: failure() && steps.apply.outcome != 'skipped'
+        run: docker ps -a --filter name=inventory-staging --format '{{.Names}} {{.Status}}'
+
+      - name: Destroy temporary resources (even after failed tests)
+        if: always() && steps.apply.outcome != 'skipped' && hashFiles('infra/local/terraform.tfstate') != ''
+        run: terraform -chdir=infra/local destroy -auto-approve -input=false
+
+      - name: Record tested release (no secrets or state)
+        shell: bash
+        run: |
+          jq -n \
+            --arg dockerhub_username "$TF_VAR_dockerhub_username" \
+            --arg image_tag "$TF_VAR_image_tag" \
+            --arg api_image_digest "$TF_VAR_api_image_digest" \
+            --arg client_image_digest "$TF_VAR_client_image_digest" \
+            '$ARGS.named' > "$RUNNER_TEMP/release.tfvars.json"
+          {
+            echo '## Verified staging release'
+            echo "- Commit tag: $TF_VAR_image_tag"
+            echo "- API digest: $TF_VAR_api_image_digest"
+            echo "- Frontend digest: $TF_VAR_client_image_digest"
+            echo '- Frontend and backend checks passed; temporary stack destroyed.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  deploy-production:
-    if: github.event_name == 'workflow_dispatch'
-    name: Promote to Production
+      - name: Publish tested release
+        uses: actions/upload-artifact@v4
+        with:
+          name: inventory-tested-release
+          path: ${{ runner.temp }}/release.tfvars.json
+          if-no-files-found: error
+          overwrite: true
+
+  approve-production:
+    name: Approve and request production deployment
+    needs: [build-and-push, deploy-staging]
+    # Leave the variable unset until the private controller and approval gate are ready.
+    if: vars.PRODUCTION_REPOSITORY != ''
     runs-on: ubuntu-latest
     environment: production
-
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: inventory-production-approval
+      cancel-in-progress: false
+    timeout-minutes: 10
     steps:
-      - name: Validate SHA image tag
-        env:
-          IMAGE_TAG: ${{ inputs.image_tag }}
-        run: |
-          if [[ ! "$IMAGE_TAG" =~ ^sha-[0-9a-f]{40}$ ]]; then
-            echo "Invalid image tag. Expected: sha- followed by 40 hexadecimal characters."
-            exit 1
-          fi
-
-      - name: Verify commit passed CI
+      - name: Verify approval protection is configured
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE_TAG: ${{ inputs.image_tag }}
-          REPO: ${{ github.repository }}
+        shell: bash
         run: |
-          COMMIT_SHA="${IMAGE_TAG#sha-}"
-          STATUS=$(gh api "repos/$REPO/actions/runs?head_sha=$COMMIT_SHA&status=completed" \
-            --jq '.workflow_runs[] | select(.name=="Inventory Manager CI" and .conclusion=="success") | .id' | head -n 1)
-          if [ -z "$STATUS" ]; then
-            echo "No successful 'Inventory Manager CI' run found for commit $COMMIT_SHA."
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/production" | jq -e \
+            'any(.protection_rules[]?; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null || {
+            echo 'Production requires a configured reviewer gate before dispatch.' >&2
+            exit 1
+          }
+
+      - name: Reject an outdated candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')
+          if [[ "$current_sha" != "$TESTED_SHA" ]]; then
+            echo 'main has changed since staging. Approve the latest successful release instead.' >&2
             exit 1
           fi
-          echo "Verified CI success (run ID: $STATUS) for commit $COMMIT_SHA."
 
-      - name: Skip server deployment (no VPS configured)
+      - name: Dispatch tested digests to the private production controller
+        env:
+          GH_TOKEN: ${{ secrets.PRODUCTION_DISPATCH_TOKEN }}
+          DESTINATION: ${{ vars.PRODUCTION_REPOSITORY }}
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          API_DIGEST: ${{ needs.build-and-push.outputs.api_digest }}
+          CLIENT_DIGEST: ${{ needs.build-and-push.outputs.client_digest }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+        shell: bash
         run: |
-          echo "Production server deployment skipped: no deployment server is configured."
-          echo "Validated release tag: ${{ inputs.image_tag }}"
+          set -euo pipefail
+          [[ "$DESTINATION" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$DESTINATION" != "$GITHUB_REPOSITORY" ]]
+          [[ -n "$GH_TOKEN" ]] || { echo 'Configure the production environment dispatch secret.' >&2; exit 1; }
+          [[ "$(gh api "repos/$DESTINATION" --jq .private)" == true ]] || { echo 'Production controller must be private.' >&2; exit 1; }
+          response=$(jq -n \
+            --arg tag "$IMAGE_TAG" --arg api "$API_DIGEST" --arg client "$CLIENT_DIGEST" \
+            --arg namespace "$DOCKERHUB_USERNAME" --arg run "$GITHUB_RUN_ID" \
+            '{ref:"main",inputs:{image_tag:$tag,api_image_digest:$api,client_image_digest:$client,dockerhub_username:$namespace,source_run_id:$run}}' \
+            | gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+                "repos/$DESTINATION/actions/workflows/deploy.yml/dispatches" --input -)
+          run_url=$(jq -er '.html_url' <<< "$response")
           {
-            echo "## Production Promotion"
-            echo "Server deployment was skipped because no deployment server is configured."
-            echo "Validated SHA tag: \`${{ inputs.image_tag }}\`."
+            echo '## Production deployment requested'
+            echo "- Approved release: $IMAGE_TAG"
+            echo "- [Follow the production workflow]($run_url)"
+            echo '- The private workflow owns deployment status. This job confirms dispatch, not application readiness.'
           } >> "$GITHUB_STEP_SUMMARY"

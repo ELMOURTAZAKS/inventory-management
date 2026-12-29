@@ -1,0 +1,15 @@
+# Local demo only: copy to terraform.tfvars and edit; never commit that copy.
+# For a tested release, pass -var-file=release.tfvars.json to override the image values.
+dockerhub_username = "your-dockerhub-username"
+image_tag          = "sha-0123456789abcdef0123456789abcdef01234567"
+
+# Use a unique password, kept stable across updates. Do not use the example.
+postgres_db       = "Inventory"
+postgres_user     = "inventory"
+postgres_password = "change-this-to-a-long-random-local-password"
+
+# Development Compose uses port 3000; this is a separate local demo stack.
+app_port   = 3002
+stack_name = "inventory-terraform"
+# Set to true if your Docker Hub images require authentication.
+docker_registry_auth = false
