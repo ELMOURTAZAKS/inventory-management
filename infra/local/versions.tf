@@ -1,6 +1,9 @@
 terraform {
   required_version = ">= 1.6.0"
 
+  # Production sets a persistent path at init; staging uses the default.
+  backend "local" {}
+
   required_providers {
     docker = {
       source  = "kreuzwerker/docker"
@@ -14,8 +17,11 @@ provider "docker" {
 
   # Uses credentials written by "docker login" or docker/login-action.
   # Keep the Docker Hub repositories public if you do not need authentication.
-  registry_auth {
-    address     = "registry-1.docker.io"
-    config_file = pathexpand(var.docker_config_file)
+  dynamic "registry_auth" {
+    for_each = var.docker_registry_auth ? [1] : []
+    content {
+      address     = "registry-1.docker.io"
+      config_file = pathexpand(var.docker_config_file)
+    }
   }
 }

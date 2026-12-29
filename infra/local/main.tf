@@ -1,17 +1,19 @@
 locals {
-  api_image    = "${var.dockerhub_username}/inventory-api:${var.image_tag}"
-  client_image = "${var.dockerhub_username}/inventory-client:${var.image_tag}"
+  api_image_ref    = var.api_image_digest == null ? ":${var.image_tag}" : "@${var.api_image_digest}"
+  client_image_ref = var.client_image_digest == null ? ":${var.image_tag}" : "@${var.client_image_digest}"
+  api_image        = "${var.dockerhub_username}/inventory-api${local.api_image_ref}"
+  client_image     = "${var.dockerhub_username}/inventory-client${local.client_image_ref}"
 }
 
 # A private bridge network lets containers resolve one another by alias.
 resource "docker_network" "inventory" {
-  name   = "inventory-terraform-network"
+  name   = "${var.stack_name}-network"
   driver = "bridge"
 }
 
 # Keep database files outside the PostgreSQL container lifecycle.
 resource "docker_volume" "postgres_data" {
-  name = "inventory-terraform-postgres-data"
+  name = "${var.stack_name}-postgres-data"
 }
 
 # Pull the exact API image produced by the successful CI commit.
@@ -32,7 +34,7 @@ resource "docker_image" "postgres" {
 }
 
 resource "docker_container" "db" {
-  name  = "inventory-terraform-db"
+  name  = "${var.stack_name}-db"
   image = docker_image.postgres.image_id
 
   restart = "unless-stopped"
@@ -55,7 +57,7 @@ resource "docker_container" "db" {
   }
 
   healthcheck {
-    test         = ["CMD-SHELL", "pg_isready -U ${var.postgres_user} -d ${var.postgres_db}"]
+    test         = ["CMD", "pg_isready", "-U", var.postgres_user, "-d", var.postgres_db]
     interval     = "5s"
     timeout      = "5s"
     retries      = 12
@@ -68,7 +70,7 @@ resource "docker_container" "db" {
 }
 
 resource "docker_container" "api" {
-  name  = "inventory-terraform-api"
+  name  = "${var.stack_name}-api"
   image = docker_image.api.image_id
 
   restart = "unless-stopped"
@@ -90,7 +92,7 @@ resource "docker_container" "api" {
 }
 
 resource "docker_container" "client" {
-  name  = "inventory-terraform-client"
+  name  = "${var.stack_name}-client"
   image = docker_image.client.image_id
 
   restart = "unless-stopped"
@@ -106,4 +108,9 @@ resource "docker_container" "client" {
   }
 
   depends_on = [docker_container.api]
+
+  # Nginx resolves its upstream on startup; recreate it when the API changes.
+  lifecycle {
+    replace_triggered_by = [docker_container.api]
+  }
 }

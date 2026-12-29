@@ -2,7 +2,9 @@ name: Inventory Manager CI
 
 on:
   push:
+    branches: ['**']
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -100,3 +102,28 @@ jobs:
 
       - name: Build frontend
         run: npm run build
+
+  infrastructure-ci:
+    name: Infrastructure - Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - name: Check Terraform format
+        run: terraform -chdir=infra/local fmt -check
+      - name: Initialize providers (no backend)
+        run: terraform -chdir=infra/local init -backend=false -input=false
+      - name: Validate Terraform
+        run: terraform -chdir=infra/local validate
+      - name: Check deployment script syntax
+        run: |
+          bash -n scripts/smoke-test.sh
+          bash -n scripts/export-production-controller.sh
+          bash -n infra/production-controller/scripts/deploy-production.sh
+      - name: Test deployment controller guards (mocked)
+        run: bash scripts/test-deployment.sh
